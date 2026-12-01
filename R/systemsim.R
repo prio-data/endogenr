@@ -689,6 +689,13 @@ fit_system <- function(system_setup, nsim = 1L,
     window_fits <- .fit_window_grid(fit_inputs, specs, refit_idx, taus, window,
                                     width, nsim, system_setup$globals)
 
+    # gamlss per-trajectory coefficient draws: one set per (window, draw), drawn
+    # here with the caller's RNG so simulate_system() reuses them.
+    for (j in refit_idx) {
+      window_fits[[j]] <- lapply(window_fits[[j]], function(win)
+        lapply(win, .gamlss_attach_param_draws, n = system_setup$inner_sims))
+    }
+
     # Compatibility draws use the most-recent window (the forecast origin) so
     # plot_estimates()/fitted_models keep working.
     last_w <- length(taus)
@@ -764,6 +771,10 @@ fit_system <- function(system_setup, nsim = 1L,
     fitted_draws <- rep(list(baseline), nsim)
   }
 
+  # gamlss per-trajectory coefficient draws: one set per outer draw (also for a
+  # shared baseline fit), drawn here with the caller's RNG.
+  fitted_draws <- lapply(fitted_draws, function(draw)
+    lapply(draw, .gamlss_attach_param_draws, n = system_setup$inner_sims))
   out$fit_mode <- "random"
   out$fitted_draws <- fitted_draws
   out$fitted_models <- fitted_draws[[1L]]

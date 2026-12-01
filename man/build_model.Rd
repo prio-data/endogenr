@@ -117,7 +117,12 @@ grouping terms). Optional \code{sigma.formula}, \code{nu.formula}, \code{tau.for
 Grouping factors inside \code{random()}/\code{ra()}/\code{re()} are read at every
 forecast step, so they must be produced by some model — add an \code{exogen}
 (e.g. \code{build_model("exogen", formula = ~region)}) to carry the grouping
-column forward, or group by a panel key. Requires the \code{gamlss} package.}
+column forward, or group by a panel key. \code{param_uncertainty = FALSE}
+turns off coefficient uncertainty: by default \code{\link[=fit_system]{fit_system()}} draws the
+linear-term coefficients of mu/sigma/nu/tau once per trajectory (inner
+simulation) from their QR covariance and holds them fixed across units
+and horizon steps (smoother and \code{random()}/\code{re()} terms stay at their
+estimates). Requires the \code{gamlss} package.}
 }
 }
 

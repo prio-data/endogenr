@@ -103,7 +103,12 @@ new_endogenmodel <- function(formula){
 #'     Grouping factors inside `random()`/`ra()`/`re()` are read at every
 #'     forecast step, so they must be produced by some model — add an `exogen`
 #'     (e.g. `build_model("exogen", formula = ~region)`) to carry the grouping
-#'     column forward, or group by a panel key. Requires the `gamlss` package.}
+#'     column forward, or group by a panel key. `param_uncertainty = FALSE`
+#'     turns off coefficient uncertainty: by default [fit_system()] draws the
+#'     linear-term coefficients of mu/sigma/nu/tau once per trajectory (inner
+#'     simulation) from their QR covariance and holds them fixed across units
+#'     and horizon steps (smoother and `random()`/`re()` terms stay at their
+#'     estimates). Requires the `gamlss` package.}
 #' }
 #'
 #' @param type One of `"deterministic"`, `"cross_section"`,

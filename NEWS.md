@@ -2,6 +2,19 @@
 
 ## New features
 
+- **gamlss: per-trajectory coefficient uncertainty (on by default).**
+  `fit_system()` now draws the linear-term coefficients of mu, sigma, nu,
+  and tau once per trajectory (outer draw × inner sim) from each
+  parameter's QR covariance (block-diagonal across parameters). The draw
+  stays fixed across units and horizon steps and enters
+  `predict(what = "pi")` as link-scale offsets. Smoother and
+  `random()`/`re()` terms are held at their estimates; coefficient
+  overrides take the override value exactly; `"expectation"` is unchanged.
+  Existing gamlss `"pi"` forecasts become wider. Opt out with
+  `build_model("gamlss", ..., param_uncertainty = FALSE)`.
+  `draw_predictive(n_param >= 1)` on gamlss models now draws parameters
+  (one deviate per block) instead of warning and ignoring `n_param`.
+
 - **Log score in accuracy outputs.** `get_accuracy()`, `get_lh_accuracy()`,
   `cv_long_horizon()`, and `get_experiment_accuracy()` now also return a
   `logs` column: the mean log score from `scoringRules::logs_sample()`

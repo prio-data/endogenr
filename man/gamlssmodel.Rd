@@ -14,6 +14,7 @@ gamlssmodel(
   data = NULL,
   ctx = NULL,
   subset = NULL,
+  param_uncertainty = TRUE,
   ...
 )
 }
@@ -40,6 +41,14 @@ May include gamlss smoothers (\code{pb()}, \code{cs()}, \code{lo()}) and groupin
 \item{ctx}{A \code{\link[=panel_context]{panel_context()}} object.}
 
 \item{subset}{Optional list with \code{start}/\code{end} for the training window.}
+
+\item{param_uncertainty}{Logical (default \code{TRUE}). When \code{TRUE},
+\code{\link[=fit_system]{fit_system()}} attaches one draw of the linear-term coefficients of every
+distribution parameter (mu/sigma/nu/tau) per inner simulation, from the
+per-parameter QR covariance; it stays fixed across units and horizon steps
+and enters \code{predict(what = "pi")} as link-scale offsets. Smoother and
+\code{random()}/\code{re()} terms are held at their estimates. \code{FALSE} forecasts at
+the point estimates.}
 
 \item{...}{Additional arguments (currently unused).}
 }

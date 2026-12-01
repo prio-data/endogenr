@@ -46,7 +46,7 @@
 #' | `glm` | t on the link scale (se.fit; `param_scope`) | family response draw at dispersion |
 #' | `glmmTMB` | normal on the link scale (se.fit; `param_scope`) | family response draw + zero-inflation mask |
 #' | `heterolm` | none (warns once; `n_param` ignored) | `N(mu_i, sigma_i)` |
-#' | `gamlss` | none (warns once; `n_param` ignored) | family `r<FAM>` at predicted parameters; `n_innov = 0` gives the family `mean` (not `mu`), error if the family has none |
+#' | `gamlss` | QR block-diagonal MVN on linear terms of mu/sigma/nu/tau (smoothers fixed) per block | family `r<FAM>` at predicted parameters; `n_innov = 0` gives the family `mean` (not `mu`), error if the family has none |
 #' | `parametric_distribution` | MVN(estimate, vcov) per block | `r<dist>` at the drawn parameters; rejects `n_innov = 0` |
 #' | `univariate_fable` | none (warns once; `n_param` ignored) | coherent `fabletools::generate()` paths; rejects `n_innov = 0` |
 #' | `deterministic`, `cross_section`, `exogen`, `spatial_lag` | — | no stochastic predictive distribution (error) |

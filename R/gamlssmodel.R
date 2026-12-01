@@ -222,18 +222,92 @@
 # Part 3: fit_model dispatch + gamlssmodel constructor
 # --------------------------------------------------------------------------
 
-# Covariance of the mu coefficients from the fit's stored QR (matches
+# Covariance of one parameter's coefficients from the fit's stored QR (matches
 # summary(type = "qr") SEs). stats::vcov() on a gamlss fit refits the model and
-# fails on endogenr fits, so read mu.qr directly. NULL when unavailable.
-.gamlss_mu_vcov <- function(fit) {
+# fails on endogenr fits, so read <what>.qr directly. NULL when unavailable.
+.gamlss_qr_vcov <- function(fit, what = "mu") {
   tryCatch({
-    Qr <- fit$mu.qr
+    Qr <- fit[[paste0(what, ".qr")]]
     p1 <- seq_len(Qr$rank)
     V  <- chol2inv(Qr$qr[p1, p1, drop = FALSE])
-    nm <- names(stats::coef(fit))[Qr$pivot[p1]]
+    nm <- names(stats::coef(fit, what))[Qr$pivot[p1]]
     dimnames(V) <- list(nm, nm)
     V
   }, error = function(e) NULL)
+}
+
+# Per-parameter coefficient covariance restricted to the linear (parametric)
+# terms of each distribution parameter. Smoother/random()/re() terms (gamlss
+# specials) are held at their estimates. Returns a named list over
+# fit$parameters of list(V, terms, xlev); parameters that are fixed, have no
+# QR, or have no linear column are omitted. Block-diagonal across parameters.
+.gamlss_param_vcov <- function(fit) {
+  out <- list()
+  for (p in fit$parameters) {
+    if (is.null(fit[[paste0(p, ".qr")]])) next
+    V_full <- .gamlss_qr_vcov(fit, p)
+    if (is.null(V_full)) next
+
+    tt     <- fit[[paste0(p, ".terms")]]
+    labels <- attr(tt, "term.labels")
+    sp     <- unlist(attr(tt, "specials"), use.names = FALSE)
+    smooth <- if (length(sp) && length(labels))
+                which(colSums(attr(tt, "factors")[sp, , drop = FALSE]) > 0)
+              else integer(0)
+    lin_idx <- setdiff(seq_along(labels), smooth)
+    icpt    <- attr(tt, "intercept") == 1L
+    if (length(lin_idx) == 0L && !icpt) next
+
+    reduced <- if (length(lin_idx)) {
+      stats::reformulate(labels[lin_idx], intercept = icpt, env = environment(tt))
+    } else {
+      f <- ~1
+      environment(f) <- environment(tt)
+      f
+    }
+
+    X      <- fit[[paste0(p, ".x")]]
+    assign <- attr(X, "assign")
+    if (is.null(assign)) next
+    cols <- colnames(X)[assign %in% c(if (icpt) 0L, lin_idx)]
+    keep <- intersect(colnames(V_full), cols)
+    if (length(keep) == 0L) next
+
+    out[[p]] <- list(
+      V     = V_full[keep, keep, drop = FALSE],
+      terms = stats::delete.response(stats::terms(reduced)),
+      xlev  = fit[[paste0(p, ".xlevels")]]
+    )
+  }
+  out
+}
+
+# Design matrix of one .gamlss_param_vcov() entry for newdata, restricted to
+# the entry's covariance columns. na.pass keeps rows aligned with newdata.
+.gamlss_param_design <- function(entry, newdata) {
+  mf <- stats::model.frame(entry$terms, as.data.frame(newdata),
+                           xlev = entry$xlev, na.action = stats::na.pass)
+  stats::model.matrix(entry$terms, mf)[, colnames(entry$V), drop = FALSE]
+}
+
+# n zero-mean MVN coefficient deltas per parameter: named list of n x k
+# matrices with the covariance's column names.
+.gamlss_draw_coef_deltas <- function(param_vcov, n) {
+  lapply(param_vcov, function(e) {
+    d <- .cf_rmv(n, rep(0, ncol(e$V)), e$V)
+    colnames(d) <- colnames(e$V)
+    d
+  })
+}
+
+# Attach one coefficient-delta row per inner simulation to a fitted gamlss
+# model (no-op for other models, NULL, or param_uncertainty = FALSE).
+.gamlss_attach_param_draws <- function(model, n) {
+  if (!inherits(model, "endogenr_gamlss") || !isTRUE(model$param_uncertainty)) {
+    return(model)
+  }
+  model$param_draws <- .gamlss_draw_coef_deltas(model$param_vcov, n)
+  model
 }
 
 # Classify one term-label expression as a random intercept grouped by the time
@@ -448,6 +522,8 @@ fit_model.gamlss_spec <- function(spec, data = NULL, ctx = NULL, subset = NULL, 
     tau.formula   = if (!is.null(spec$args[["tau.formula"]]))   spec$args[["tau.formula"]]   else ~1,
     family        = if (!is.null(spec$args[["family"]]))        spec$args[["family"]]        else gamlss.dist::NO(),
     control       = spec$args[["control"]],
+    param_uncertainty = if (is.null(spec$args[["param_uncertainty"]])) TRUE
+                        else isTRUE(spec$args[["param_uncertainty"]]),
     data = data, ctx = ctx, subset = subset
   )
 }
@@ -469,6 +545,13 @@ fit_model.gamlss_spec <- function(spec, data = NULL, ctx = NULL, subset = NULL, 
 #' @param data A data.table or data.frame.
 #' @param ctx A [panel_context()] object.
 #' @param subset Optional list with `start`/`end` for the training window.
+#' @param param_uncertainty Logical (default `TRUE`). When `TRUE`,
+#'   [fit_system()] attaches one draw of the linear-term coefficients of every
+#'   distribution parameter (mu/sigma/nu/tau) per inner simulation, from the
+#'   per-parameter QR covariance; it stays fixed across units and horizon steps
+#'   and enters `predict(what = "pi")` as link-scale offsets. Smoother and
+#'   `random()`/`re()` terms are held at their estimates. `FALSE` forecasts at
+#'   the point estimates.
 #' @param ... Additional arguments (currently unused).
 #'
 #' @return An endogenmodel of class `endogenr_gamlss`.
@@ -482,6 +565,7 @@ gamlssmodel <- function(formula       = NULL,
                         data          = NULL,
                         ctx           = NULL,
                         subset        = NULL,
+                        param_uncertainty = TRUE,
                         ...) {
   if (!requireNamespace("gamlss", quietly = TRUE)) {
     stop(
@@ -499,6 +583,7 @@ gamlssmodel <- function(formula       = NULL,
   model$timevar  <- timevar
   model$subset   <- subset
   model$family   <- family
+  model$param_uncertainty <- isTRUE(param_uncertainty)
 
   # Store parameter formulas under underscore names to avoid $ partial matching
   # against "sigma", "nu", "tau" when the model list is accessed.
@@ -566,6 +651,10 @@ gamlssmodel <- function(formula       = NULL,
   model$fitted      <- fitres$fitted
   model$gamlss_data <- fitres$frame  # EXACT frame; never replaced; passed as data= to predictAll
 
+  # Linear-term coefficient covariance per distribution parameter: drives the
+  # per-trajectory draws fit_system() attaches and draw_predictive(n_param >= 1).
+  model$param_vcov  <- .gamlss_param_vcov(model$fitted)
+
   # ── mu fixed-effect detection (TWFE / TW-Mundlak) ─────────────────────────
   # Detect factor(timevar) and factor(unitkey) in the mu formula only.
   # mu.xlevels is the gamlss analogue of lm$xlevels.
@@ -574,7 +663,7 @@ gamlssmodel <- function(formula       = NULL,
     .gamlss_extract_time_re(time_re_term, model$fitted, timevar) else NULL
   model$time_fe  <- if (!is.null(time_re)) time_re else tryCatch(
     .detect_time_fe(mu_fit, mu_coefs, model$fitted$mu.xlevels, timevar,
-                    vcov = .gamlss_mu_vcov(model$fitted)),
+                    vcov = .gamlss_qr_vcov(model$fitted, "mu")),
     error = function(e) NULL
   )
   model$unit_fe  <- tryCatch(
@@ -716,19 +805,20 @@ predict.endogenr_gamlss <- function(model, data, t, ctx, what = "pi",
     data.table::set(pred_frame, j = unit_fe_slice$var, value = ref_val)
   }
 
-  # --- Compute per-row eta offset (link scale) --------------------------------
-  # Non-NULL only when h is known and at least one scenario channel is active.
+  # sim column: indexes per-trajectory FE values and coefficient draws
+  sim_col <- ctx_sim(ctx)
+  sim_ids <- if (!is.null(sim_col) && sim_col %in% names(pred_frame))
+               pred_frame[[sim_col]]
+             else rep(1L, nrow(pred_frame))
+
+  # --- Compute per-row eta offsets (link scale), per distribution parameter ---
+  # Scenario channels shift mu only when h is known and a channel is active.
   has_active_scenario <- !is.null(h) &&
     (!is.null(time_fe_slice) || !is.null(unit_fe_slice) || length(eff_coef) > 0L)
 
-  eta_off <- if (has_active_scenario) {
+  eta_off <- list()
+  if (has_active_scenario) {
     off <- numeric(nrow(pred_frame))
-
-    # sim column — needed to index per-trajectory FE values
-    sim_col <- ctx_sim(ctx)
-    sim_ids <- if (!is.null(sim_col) && sim_col %in% names(pred_frame))
-                 pred_frame[[sim_col]]
-               else rep(1L, nrow(pred_frame))
 
     # Time FE offset (baked on eta / link scale)
     if (!is.null(time_fe_slice)) {
@@ -754,7 +844,9 @@ predict.endogenr_gamlss <- function(model, data, t, ctx, what = "pi",
 
     # Coef overrides: delta on the mu linear predictor
     if (length(eff_coef) > 0L) {
-      X  <- .gamlss_mu_designmatrix(model$fitted, pred_frame)
+      X  <- if (!is.null(model$param_vcov$mu))
+              .gamlss_param_design(model$param_vcov$mu, pred_frame)
+            else matrix(numeric(0), nrow(pred_frame), 0L)
       bh <- stats::coef(model$fitted)
       for (nm in names(eff_coef)) {
         if (!nm %in% colnames(X))
@@ -763,11 +855,31 @@ predict.endogenr_gamlss <- function(model, data, t, ctx, what = "pi",
       }
     }
 
-    off
-  } else NULL
+    eta_off$mu <- off
+  }
+
+  # Per-trajectory coefficient draws (attached by fit_system()): row sim of each
+  # parameter's delta matrix, fixed across units and steps. Expectation stays
+  # at the point estimates. Overridden mu coefficients take the override exactly.
+  if (what == "pi" && !is.null(model$param_draws)) {
+    for (p in names(model$param_draws)) {
+      D <- model$param_draws[[p]]
+      if (max(sim_ids) > nrow(D)) {
+        stop("gamlss parameter draws cover ", nrow(D), " inner simulations but sim id ",
+             max(sim_ids), " was requested", call. = FALSE)
+      }
+      if (p == "mu" && length(eff_coef) > 0L) {
+        D[, intersect(names(eff_coef), colnames(D))] <- 0
+      }
+      X     <- .gamlss_param_design(model$param_vcov[[p]], pred_frame)
+      off_p <- rowSums(X * D[sim_ids, colnames(X), drop = FALSE])
+      eta_off[[p]] <- if (is.null(eta_off[[p]])) off_p else eta_off[[p]] + off_p
+    }
+  }
+  eta_off <- if (length(eta_off)) eta_off else NULL
 
   # Distribution-parameter prediction and draws happen inside draw_predictive;
-  # the family carries no parameter-uncertainty draw, so n_param = 0.
+  # parameter uncertainty enters via eta_off, so n_param = 0.
   if (what == "expectation") {
     data.table::set(result, j = model$outcome,
                     value = as.vector(
@@ -790,7 +902,6 @@ predict.endogenr_gamlss <- function(model, data, t, ctx, what = "pi",
 draw_predictive.endogenr_gamlss <- function(model, newdata, n_param = 1L, n_innov = 1L,
                                             eta_offset = NULL, ...) {
   .check_draw_counts(n_param, n_innov)
-  if (n_param > 0L) .warn_no_param_draw("gamlss")
   if (n_innov == 0L && !is.function(model$family$mean)) {
     stop("n_innov = 0 (conditional mean) is not available for gamlss family '",
          model$family$family[1L], "': it has no `mean` function. ",
@@ -804,8 +915,9 @@ draw_predictive.endogenr_gamlss <- function(model, newdata, n_param = 1L, n_inno
   df   <- as.data.frame(newdata[, ..keep])
 
   n   <- nrow(df)
+  P   <- max(n_param, 1L)
   K   <- max(n_innov, 1L)
-  out <- matrix(NA_real_, n, K)
+  out <- matrix(NA_real_, n, P * K)
 
   # gamlss::predictAll() row-binds the training frame with `newdata`, then indexes
   # the pooled design matrix with a logical vector built BEFORE model.frame() drops
@@ -822,34 +934,48 @@ draw_predictive.endogenr_gamlss <- function(model, newdata, n_param = 1L, n_inno
 
   # predictAll requires data = the EXACT training frame used during the fit.
   # suppressMessages() silences chatty random()-related output.
-  pa <- suppressMessages(
+  pa0 <- suppressMessages(
     gamlss::predictAll(model$fitted, newdata = df_ok,
                        data = model$gamlss_data, type = "response")
   )
 
-  # Apply eta offset on the mu link scale when a scenario is active.
-  # eta_offset is length nrow(newdata); eta_offset[ok] aligns with df_ok rows.
-  if (!is.null(eta_offset)) {
-    lf    <- model$family$mu.linkfun
-    li    <- model$family$mu.linkinv
-    pa$mu <- li(lf(as.numeric(pa$mu)) + eta_offset[ok])
-  }
+  # Parameter blocks: one coefficient deviate per block, shared across rows,
+  # added to each parameter's link-scale offset (eta_offset[[p]] is length
+  # nrow(newdata); [ok] aligns it with df_ok rows).
+  designs <- if (n_param > 0L)
+               lapply(model$param_vcov, .gamlss_param_design, newdata = df)
+             else list()
 
-  if (n_innov == 0L) {
-    out[ok, 1L] <- .gamlss_family_mean(model$family, pa, n_ok)
-    return(out)
-  }
-  for (k in seq_len(K)) {
-    out[ok, k] <- as.numeric(.gamlss_response_draw(model$fitted, pa, n_ok))
+  for (j in seq_len(P)) {
+    off <- if (is.null(eta_offset)) list() else eta_offset
+    if (n_param > 0L) {
+      d <- .gamlss_draw_coef_deltas(model$param_vcov, 1L)
+      for (p in names(d)) {
+        off_p    <- drop(designs[[p]] %*% d[[p]][1L, ])
+        off[[p]] <- if (is.null(off[[p]])) off_p else off[[p]] + off_p
+      }
+    }
+    pa <- .gamlss_apply_eta(pa0, model$family, off, ok)
+
+    if (n_innov == 0L) {
+      out[ok, j] <- .gamlss_family_mean(model$family, pa, n_ok)
+      next
+    }
+    for (k in seq_len(K)) {
+      out[ok, (j - 1L) * K + k] <- as.numeric(.gamlss_response_draw(model$fitted, pa, n_ok))
+    }
   }
   out
 }
 
-# Helper: reconstruct the mu design matrix for newdata using the fitted mu terms.
-# Used by predict.endogenr_gamlss for coefficient-override delta computation.
-.gamlss_mu_designmatrix <- function(fitted, newdata) {
-  tt <- stats::delete.response(fitted$mu.terms)
-  mf <- stats::model.frame(tt, data = as.data.frame(newdata),
-                            xlev = fitted$mu.xlevels)
-  stats::model.matrix(tt, mf)
+# Shift predicted distribution parameters by link-scale offsets: `off` is a
+# named list (mu/sigma/nu/tau, any subset) of length-nrow(newdata) vectors;
+# `ok` selects the rows present in `pa`.
+.gamlss_apply_eta <- function(pa, family, off, ok) {
+  for (p in names(off)) {
+    lf <- family[[paste0(p, ".linkfun")]]
+    li <- family[[paste0(p, ".linkinv")]]
+    pa[[p]] <- li(lf(as.numeric(pa[[p]])) + off[[p]][ok])
+  }
+  pa
 }
