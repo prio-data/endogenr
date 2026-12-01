@@ -301,7 +301,7 @@ test_that("predict.gamlss_endogenr returns correct structure: pi mode", {
   expect_false(anyNA(pred$y))
 })
 
-test_that("predict.gamlss_endogenr what='expectation' returns mu (no NA)", {
+test_that("predict.gamlss_endogenr what='expectation' returns the conditional mean (no NA)", {
   skip_if_no_gamlss()
 
   dt  <- .make_panel_gamlss(units = 6L, n_time = 20L)
@@ -320,6 +320,63 @@ test_that("predict.gamlss_endogenr what='expectation' returns mu (no NA)", {
   pred_e <- predict(m, data = dt2, t = 18L, ctx = sim_ctx, what = "expectation")
   expect_false(anyNA(pred_e$y))
   expect_equal(nrow(pred_e), length(unique(dt$unit)))
+})
+
+test_that("gamlss expectation is the family mean, not mu (ST3 mode)", {
+  skip_if_no_gamlss()
+
+  set.seed(7)
+  dt <- data.table::CJ(unit = 1:10, year = 1:40)
+  dt[, x := stats::rnorm(.N)]
+  dt[, y := gamlss.dist::rST3(.N, mu = 0.3 * x, sigma = 0.5, nu = 0.6, tau = 6)]
+  data.table::setkey(dt, unit, year)
+
+  m <- gamlssmodel(
+    formula = y ~ x,
+    family  = gamlss.dist::ST3(),
+    control = gamlss::gamlss.control(n.cyc = 100, trace = FALSE),
+    data    = dt,
+    ctx     = panel_context(unit = "unit", time = "year")
+  )
+
+  nd <- dt[year == 40L]
+  e  <- draw_predictive(m, nd, n_param = 0L, n_innov = 0L)[, 1L]
+
+  # Reference mean computed from the ST3 formula, independent of ST3()$mean.
+  pa <- gamlss::predictAll(m$fitted, newdata = as.data.frame(nd[, .(x)]),
+                           data = m$gamlss_data, type = "response")
+  EZ <- 2 * sqrt(pa$tau) * (pa$nu - 1 / pa$nu) /
+    ((pa$tau - 1) * beta(0.5, pa$tau / 2))
+
+  expect_equal(e, pa$mu + pa$sigma * EZ, tolerance = 1e-8)
+  expect_true(all(abs(e - pa$mu) > 1e-3))
+
+  set.seed(8)
+  d <- draw_predictive(m, nd, n_param = 0L, n_innov = 20000L)
+  expect_equal(rowMeans(d), e, tolerance = 0.03)
+})
+
+test_that("gamlss expectation errors for families without a mean function", {
+  skip_if_no_gamlss()
+
+  set.seed(9)
+  dt <- data.table::CJ(unit = 1:10, year = 1:40)
+  dt[, x := stats::rnorm(.N)]
+  dt[, y := exp(0.3 * x + stats::rnorm(.N, sd = 0.5))]
+  data.table::setkey(dt, unit, year)
+
+  m <- gamlssmodel(
+    formula = y ~ x,
+    family  = gamlss.dist::BCCG(),
+    control = gamlss::gamlss.control(n.cyc = 100, trace = FALSE),
+    data    = dt,
+    ctx     = panel_context(unit = "unit", time = "year")
+  )
+
+  nd <- dt[year == 40L]
+  expect_error(draw_predictive(m, nd, n_param = 0L, n_innov = 0L),
+               "not available for gamlss family 'BCCG'")
+  expect_false(anyNA(draw_predictive(m, nd, n_param = 0L, n_innov = 1L)))
 })
 
 test_that("gamlss center() shared by mu and sigma uses one meaned ts_map entry", {

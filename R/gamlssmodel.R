@@ -194,6 +194,30 @@
 }
 
 
+# Conditional mean E[y] at the predicted parameters, from the family's `mean`
+# function. mu is the mean only for some families (NO, TF, GA, PO, ...); for
+# ST3 it is the mode, for BCCG/BCT the median. Evaluated row-wise because
+# several families' mean functions use scalar if() (ST2-ST5, NET, BI, ...).
+# `bd` (binomial denominator) is 1, matching .gamlss_response_draw().
+.gamlss_family_mean <- function(family, pa, n) {
+  mfun <- family$mean
+  fa   <- formals(mfun)
+  args <- list()
+  for (a in names(fa)) {
+    if (a %in% c("mu", "sigma", "nu", "tau")) {
+      args[[a]] <- rep_len(as.numeric(pa[[a]]), n)
+    } else if (a == "bd") {
+      args[[a]] <- rep_len(1, n)
+    } else if (identical(fa[[a]], quote(expr = ))) {
+      stop("gamlss family '", family$family[1L], "' mean() needs argument '", a,
+           "', which endogenr cannot supply.", call. = FALSE)
+    }
+    # other arguments with defaults: leave to the default
+  }
+  as.numeric(do.call(mapply, c(list(FUN = mfun, SIMPLIFY = TRUE, USE.NAMES = FALSE), args)))
+}
+
+
 # --------------------------------------------------------------------------
 # Part 3: fit_model dispatch + gamlssmodel constructor
 # --------------------------------------------------------------------------
@@ -609,8 +633,9 @@ gamlssmodel <- function(formula       = NULL,
 #'
 #' Called by the endogenr dynamic simulation loop at each forecast time step.
 #' Re-materialises time-series columns, calls [gamlss::predictAll()] to get
-#' all distribution parameters, then either returns the location mean
-#' (`what = "expectation"`) or draws from the family's random generator
+#' all distribution parameters, then either returns the conditional mean `E[y]`
+#' from the family's `mean` function (`what = "expectation"`) or draws from
+#' the family's random generator
 #' (`what = "pi"`).
 #'
 #' @param model An `endogenr_gamlss` endogenmodel.
@@ -618,7 +643,9 @@ gamlssmodel <- function(formula       = NULL,
 #' @param t Integer. Time step to predict.
 #' @param ctx A [panel_context()] object.
 #' @param what Either `"pi"` (predictive interval draw) or `"expectation"`
-#'   (returns the location parameter mu).
+#'   (returns the conditional mean `E[y]`, not `mu`: for skewed families such as
+#'   `ST3()` `mu` is the mode; errors for families without a `mean` function,
+#'   and gives `NaN` where the mean is undefined, e.g. ST3 with `tau <= 1`).
 #' @param ... Ignored; accepted for S3 generic consistency.
 #'
 #' @details
@@ -764,6 +791,11 @@ draw_predictive.endogenr_gamlss <- function(model, newdata, n_param = 1L, n_inno
                                             eta_offset = NULL, ...) {
   .check_draw_counts(n_param, n_innov)
   if (n_param > 0L) .warn_no_param_draw("gamlss")
+  if (n_innov == 0L && !is.function(model$family$mean)) {
+    stop("n_innov = 0 (conditional mean) is not available for gamlss family '",
+         model$family$family[1L], "': it has no `mean` function. ",
+         "Use predictive draws (n_innov >= 1, what = \"pi\").", call. = FALSE)
+  }
 
   # newdata for predictAll: predictor/grouping columns of the fit frame, WITHOUT
   # the outcome (predictAll only needs the predictors; outcome at t is NA anyway).
@@ -803,9 +835,12 @@ draw_predictive.endogenr_gamlss <- function(model, newdata, n_param = 1L, n_inno
     pa$mu <- li(lf(as.numeric(pa$mu)) + eta_offset[ok])
   }
 
+  if (n_innov == 0L) {
+    out[ok, 1L] <- .gamlss_family_mean(model$family, pa, n_ok)
+    return(out)
+  }
   for (k in seq_len(K)) {
-    out[ok, k] <- if (n_innov == 0L) as.numeric(pa$mu)
-                  else as.numeric(.gamlss_response_draw(model$fitted, pa, n_ok))
+    out[ok, k] <- as.numeric(.gamlss_response_draw(model$fitted, pa, n_ok))
   }
   out
 }

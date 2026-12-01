@@ -25,7 +25,9 @@
 \item{ctx}{A \code{\link[=panel_context]{panel_context()}} object.}
 
 \item{what}{Either \code{"pi"} (predictive interval draw) or \code{"expectation"}
-(returns the location parameter mu).}
+(returns the conditional mean \code{E[y]}, not \code{mu}: for skewed families such as
+\code{ST3()} \code{mu} is the mode; errors for families without a \code{mean} function,
+and gives \code{NaN} where the mean is undefined, e.g. ST3 with \code{tau <= 1}).}
 
 \item{...}{Ignored; accepted for S3 generic consistency.}
 }
@@ -36,8 +38,9 @@ one row per \verb{(unit, sim)} at time \code{t}.
 \description{
 Called by the endogenr dynamic simulation loop at each forecast time step.
 Re-materialises time-series columns, calls \code{\link[gamlss:predictAll]{gamlss::predictAll()}} to get
-all distribution parameters, then either returns the location mean
-(\code{what = "expectation"}) or draws from the family's random generator
+all distribution parameters, then either returns the conditional mean \code{E[y]}
+from the family's \code{mean} function (\code{what = "expectation"}) or draws from
+the family's random generator
 (\code{what = "pi"}).
 }
 \details{

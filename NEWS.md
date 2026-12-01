@@ -195,6 +195,16 @@
 
 ## Bug fixes
 
+- **gamlss `what = "expectation"` / `n_innov = 0` now returns the family
+  mean, not `mu`.** `draw_predictive.endogenr_gamlss(n_innov = 0)` and
+  `predict.endogenr_gamlss(what = "expectation")` returned the location
+  parameter `mu`, which is the mean only for some families (e.g. `NO()`,
+  `TF()`); for `ST3()` `mu` is the mode. They now evaluate the family's
+  `mean` function at the predicted parameters (row-wise; `NaN` where the mean
+  is undefined, e.g. ST3 with `tau <= 1`) and error for families without one
+  (e.g. `BCCG()`, `BCT()`, `SHASH()`). Predictive draws (`what = "pi"`, the
+  simulation default) were always correct and are unchanged.
+
 - **FE scenario slicing no longer fails with `inner_sims = 1` or
   `horizon = 1`.** `.slice_scenario()` indexed the baked arrays without
   `drop = FALSE`, so time- and per-trajectory unit-FE offsets lost a
