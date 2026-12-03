@@ -143,21 +143,21 @@ test_that("heterolm draws warn once that n_param is ignored, then stay silent", 
   expect_true(all(is.finite(d1)) && all(is.finite(d2)))
 })
 
-test_that("gamlss draws warn once that n_param is ignored, then stay silent", {
+test_that("gamlss n_param draws vary the parameters, one deviate per block", {
   skip_if_no_gamlss()
   dt  <- draw_data()
   ctx <- draw_ctx()
   m   <- gamlssmodel(y ~ x1, data = dt, ctx = ctx)
   nd  <- dt[time == 1L]
 
-  options(.endogenr_no_param_draw_gamlss = NULL)
   set.seed(42)
-  expect_warning(
-    d1 <- draw_predictive(m, nd, n_param = 1, n_innov = 1),
-    "carry no parameter-uncertainty draw")
-  expect_silent(d2 <- draw_predictive(m, nd, n_param = 1, n_innov = 1))
-  expect_equal(dim(d1), c(nrow(nd), 1L))
-  expect_true(all(is.finite(d1)) && all(is.finite(d2)))
+  expect_silent(d <- draw_predictive(m, nd, n_param = 400, n_innov = 0))
+  expect_equal(dim(d), c(nrow(nd), 400L))
+
+  # n_innov = 0: column spread is pure mu-coefficient uncertainty (identity link)
+  X1 <- endogenr:::.gamlss_param_design(m$param_vcov$mu, nd[1])
+  se <- sqrt(drop(X1 %*% m$param_vcov$mu$V %*% t(X1)))
+  expect_equal(stats::sd(d[1, ]), se, tolerance = 0.2)
 })
 
 # ── default method refuses non-stochastic families ──────────────────────────

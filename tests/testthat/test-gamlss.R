@@ -301,7 +301,7 @@ test_that("predict.gamlss_endogenr returns correct structure: pi mode", {
   expect_false(anyNA(pred$y))
 })
 
-test_that("predict.gamlss_endogenr what='expectation' returns mu (no NA)", {
+test_that("predict.gamlss_endogenr what='expectation' returns the conditional mean (no NA)", {
   skip_if_no_gamlss()
 
   dt  <- .make_panel_gamlss(units = 6L, n_time = 20L)
@@ -320,6 +320,63 @@ test_that("predict.gamlss_endogenr what='expectation' returns mu (no NA)", {
   pred_e <- predict(m, data = dt2, t = 18L, ctx = sim_ctx, what = "expectation")
   expect_false(anyNA(pred_e$y))
   expect_equal(nrow(pred_e), length(unique(dt$unit)))
+})
+
+test_that("gamlss expectation is the family mean, not mu (ST3 mode)", {
+  skip_if_no_gamlss()
+
+  set.seed(7)
+  dt <- data.table::CJ(unit = 1:10, year = 1:40)
+  dt[, x := stats::rnorm(.N)]
+  dt[, y := gamlss.dist::rST3(.N, mu = 0.3 * x, sigma = 0.5, nu = 0.6, tau = 6)]
+  data.table::setkey(dt, unit, year)
+
+  m <- gamlssmodel(
+    formula = y ~ x,
+    family  = gamlss.dist::ST3(),
+    control = gamlss::gamlss.control(n.cyc = 100, trace = FALSE),
+    data    = dt,
+    ctx     = panel_context(unit = "unit", time = "year")
+  )
+
+  nd <- dt[year == 40L]
+  e  <- draw_predictive(m, nd, n_param = 0L, n_innov = 0L)[, 1L]
+
+  # Reference mean computed from the ST3 formula, independent of ST3()$mean.
+  pa <- gamlss::predictAll(m$fitted, newdata = as.data.frame(nd[, .(x)]),
+                           data = m$gamlss_data, type = "response")
+  EZ <- 2 * sqrt(pa$tau) * (pa$nu - 1 / pa$nu) /
+    ((pa$tau - 1) * beta(0.5, pa$tau / 2))
+
+  expect_equal(e, pa$mu + pa$sigma * EZ, tolerance = 1e-8)
+  expect_true(all(abs(e - pa$mu) > 1e-3))
+
+  set.seed(8)
+  d <- draw_predictive(m, nd, n_param = 0L, n_innov = 20000L)
+  expect_equal(rowMeans(d), e, tolerance = 0.03)
+})
+
+test_that("gamlss expectation errors for families without a mean function", {
+  skip_if_no_gamlss()
+
+  set.seed(9)
+  dt <- data.table::CJ(unit = 1:10, year = 1:40)
+  dt[, x := stats::rnorm(.N)]
+  dt[, y := exp(0.3 * x + stats::rnorm(.N, sd = 0.5))]
+  data.table::setkey(dt, unit, year)
+
+  m <- gamlssmodel(
+    formula = y ~ x,
+    family  = gamlss.dist::BCCG(),
+    control = gamlss::gamlss.control(n.cyc = 100, trace = FALSE),
+    data    = dt,
+    ctx     = panel_context(unit = "unit", time = "year")
+  )
+
+  nd <- dt[year == 40L]
+  expect_error(draw_predictive(m, nd, n_param = 0L, n_innov = 0L),
+               "not available for gamlss family 'BCCG'")
+  expect_false(anyNA(draw_predictive(m, nd, n_param = 0L, n_innov = 1L)))
 })
 
 test_that("gamlss center() shared by mu and sigma uses one meaned ts_map entry", {
@@ -584,6 +641,110 @@ test_that("coef_override on gamlss mu term succeeds and shifts expectation on id
   actual_delta   <- pred_over[[oc_name]] - pred_base[[oc_name]]
 
   expect_equal(actual_delta, expected_delta, tolerance = 1e-6)
+})
+
+# ── per-trajectory coefficient uncertainty ───────────────────────────────────
+
+.gamlss_e2e_setup <- function(...) {
+  dt <- .make_panel_gamlss(units = 6L, n_time = 25L)
+  setup_system(
+    models      = list(
+      build_model("gamlss", formula = y ~ pb(lag(x)), family = gamlss.dist::NO(), ...),
+      build_model("exogen", formula = ~x)
+    ),
+    data        = dt,
+    train_start = 1L, test_start = 22L, horizon = 3L,
+    groupvar    = "unit", timevar = "year", inner_sims = 4L
+  )
+}
+
+test_that("fit_system attaches one gamlss coefficient draw per trajectory", {
+  skip_if_no_gamlss()
+
+  set.seed(11)
+  fit <- fit_system(.gamlss_e2e_setup(), nsim = 3L)
+  d1  <- fit$fitted_draws[[1L]][[1L]]$param_draws$mu
+  d2  <- fit$fitted_draws[[2L]][[1L]]$param_draws$mu
+  # pb() is held fixed: only the intercept is drawn, one row per inner sim
+  expect_equal(dim(d1), c(4L, 1L))
+  expect_equal(colnames(d1), "(Intercept)")
+  expect_false(isTRUE(all.equal(d1, d2)))
+
+  fit_off <- fit_system(.gamlss_e2e_setup(param_uncertainty = FALSE), nsim = 2L)
+  expect_null(fit_off$fitted_draws[[1L]][[1L]]$param_draws)
+})
+
+test_that("gamlss coefficient uncertainty persists along trajectories", {
+  skip_if_no_gamlss()
+
+  # y ~ lag(x) (an intercept-only system has no dependency-graph vertex); x is
+  # an exogen noise series, so the slope adds little trajectory-mean variance.
+  set.seed(3)
+  dt <- data.table::CJ(unit = 1:3, year = 1:35)
+  dt[, x := stats::rnorm(.N)]
+  dt[, y := stats::rnorm(.N)]
+
+  traj_mean_var <- function(param_uncertainty) {
+    sys <- setup_system(
+      list(build_model("gamlss", formula = y ~ lag(x),
+                       param_uncertainty = param_uncertainty),
+           build_model("exogen", formula = ~x)),
+      data        = dt,
+      train_start = 1L, test_start = 16L, horizon = 20L,
+      groupvar    = "unit", timevar = "year", inner_sims = 10L
+    )
+    set.seed(4)
+    sim <- simulate_system(fit_system(sys, nsim = 20L))
+    m   <- sim[year >= 16L, .(m = mean(y)), by = .sim]
+    stats::var(m$m)
+  }
+
+  # Var of a trajectory mean: 1/60 innovation alone vs + se(intercept)^2 ~ 1/42
+  v_on  <- traj_mean_var(TRUE)
+  v_off <- traj_mean_var(FALSE)
+  expect_gt(v_on, 1.4 * v_off)
+})
+
+test_that("gamlss coef override takes the override value over the coefficient draw", {
+  skip_if_no_gamlss()
+
+  dt <- .make_panel_gamlss(units = 4L, n_time = 25L, seed = 7L)
+  sys <- setup_system(
+    list(
+      build_model("gamlss", formula = y ~ lag(x), family = gamlss.dist::NO()),
+      build_model("exogen", formula = ~x)
+    ),
+    data        = dt,
+    train_start = 1L, test_start = 22L, horizon = 4L,
+    groupvar    = "unit", timevar = "year", inner_sims = 2L
+  )
+  set.seed(8)
+  fit <- fit_system(sys, nsim = 2L)
+  m   <- fit$fitted_models[[1L]]
+  expect_true(all(c("(Intercept)", "lag_x") %in% colnames(m$param_draws$mu)))
+
+  dt_sim <- data.table::copy(dt)[, .sim := 2L]
+  sim_ctx <- panel_context(unit = "unit", time = "year", sim = ".sim")
+  scen_ov <- list(y = list(time_fe = NULL, unit_fe = NULL,
+                           coef = list(effective = list(lag_x = rep(0, 4L)))))
+
+  m0 <- m
+  m0$param_draws$mu[, "lag_x"] <- 0
+  set.seed(9)
+  p_draw <- predict(m,  data = dt_sim, t = 22L, ctx = sim_ctx, what = "pi",
+                    scenario = scen_ov, test_start = 22L)
+  set.seed(9)
+  p_zero <- predict(m0, data = dt_sim, t = 22L, ctx = sim_ctx, what = "pi",
+                    scenario = scen_ov, test_start = 22L)
+  expect_identical(p_draw$y, p_zero$y)
+
+  # the intercept draw still applies: point-estimate prediction differs
+  m_pt <- m
+  m_pt$param_draws <- NULL
+  set.seed(9)
+  p_pt <- predict(m_pt, data = dt_sim, t = 22L, ctx = sim_ctx, what = "pi",
+                  scenario = scen_ov, test_start = 22L)
+  expect_false(isTRUE(all.equal(p_draw$y, p_pt$y)))
 })
 
 # ============================================================================

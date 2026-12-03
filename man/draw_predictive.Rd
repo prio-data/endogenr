@@ -136,7 +136,7 @@ this scope so ensemble statistics are unchanged.
    \code{glm} \tab t on the link scale (se.fit; \code{param_scope}) \tab family response draw at dispersion \cr
    \code{glmmTMB} \tab normal on the link scale (se.fit; \code{param_scope}) \tab family response draw + zero-inflation mask \cr
    \code{heterolm} \tab none (warns once; \code{n_param} ignored) \tab \code{N(mu_i, sigma_i)} \cr
-   \code{gamlss} \tab none (warns once; \code{n_param} ignored) \tab family \verb{r<FAM>} at predicted parameters \cr
+   \code{gamlss} \tab QR block-diagonal MVN on linear terms of mu/sigma/nu/tau (smoothers fixed) per block \tab family \verb{r<FAM>} at predicted parameters; \code{n_innov = 0} gives the family \code{mean} (not \code{mu}), error if the family has none \cr
    \code{parametric_distribution} \tab MVN(estimate, vcov) per block \tab \verb{r<dist>} at the drawn parameters; rejects \code{n_innov = 0} \cr
    \code{univariate_fable} \tab none (warns once; \code{n_param} ignored) \tab coherent \code{fabletools::generate()} paths; rejects \code{n_innov = 0} \cr
    \code{deterministic}, \code{cross_section}, \code{exogen}, \code{spatial_lag} \tab — \tab no stochastic predictive distribution (error) \cr

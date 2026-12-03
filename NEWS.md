@@ -2,6 +2,19 @@
 
 ## New features
 
+- **gamlss: per-trajectory coefficient uncertainty (on by default).**
+  `fit_system()` now draws the linear-term coefficients of mu, sigma, nu,
+  and tau once per trajectory (outer draw × inner sim) from each
+  parameter's QR covariance (block-diagonal across parameters). The draw
+  stays fixed across units and horizon steps and enters
+  `predict(what = "pi")` as link-scale offsets. Smoother and
+  `random()`/`re()` terms are held at their estimates; coefficient
+  overrides take the override value exactly; `"expectation"` is unchanged.
+  Existing gamlss `"pi"` forecasts become wider. Opt out with
+  `build_model("gamlss", ..., param_uncertainty = FALSE)`.
+  `draw_predictive(n_param >= 1)` on gamlss models now draws parameters
+  (one deviate per block) instead of warning and ignoring `n_param`.
+
 - **Log score in accuracy outputs.** `get_accuracy()`, `get_lh_accuracy()`,
   `cv_long_horizon()`, and `get_experiment_accuracy()` now also return a
   `logs` column: the mean log score from `scoringRules::logs_sample()`
@@ -194,6 +207,16 @@
   versions.
 
 ## Bug fixes
+
+- **gamlss `what = "expectation"` / `n_innov = 0` now returns the family
+  mean, not `mu`.** `draw_predictive.endogenr_gamlss(n_innov = 0)` and
+  `predict.endogenr_gamlss(what = "expectation")` returned the location
+  parameter `mu`, which is the mean only for some families (e.g. `NO()`,
+  `TF()`); for `ST3()` `mu` is the mode. They now evaluate the family's
+  `mean` function at the predicted parameters (row-wise; `NaN` where the mean
+  is undefined, e.g. ST3 with `tau <= 1`) and error for families without one
+  (e.g. `BCCG()`, `BCT()`, `SHASH()`). Predictive draws (`what = "pi"`, the
+  simulation default) were always correct and are unchanged.
 
 - **FE scenario slicing no longer fails with `inner_sims = 1` or
   `horizon = 1`.** `.slice_scenario()` indexed the baked arrays without
